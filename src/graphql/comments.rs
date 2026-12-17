@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::LinearClient;
 use crate::error::CliError;
-use crate::graphql::common::{Connection, ListResponse, PageInfo};
+use crate::graphql::common::{
+    BOT_ACTOR_FIELDS, BotActor, Connection, ExternalUser, ListResponse, PageInfo,
+};
 use crate::graphql::issues::UserSlim;
 
 #[derive(Deserialize, Debug, Serialize)]
@@ -16,7 +18,17 @@ pub struct Comment {
     pub archived_at: Option<String>,
     pub resolved_at: Option<String>,
     pub url: String,
+    /// Null when the author isn't a workspace user; see `bot_actor` and
+    /// `external_user`.
     pub user: Option<UserSlim>,
+    /// The integration or automation that wrote the comment, if any.
+    #[serde(default)]
+    pub bot_actor: Option<BotActor>,
+    /// The person outside the workspace who wrote the comment, if any.
+    #[serde(default)]
+    pub external_user: Option<ExternalUser>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
     pub issue: Option<CommentIssueSlim>,
     pub parent: Option<CommentSlim>,
     /// Replies to this comment. Linear threads are one level deep, so children
@@ -24,6 +36,18 @@ pub struct Comment {
     /// `list_comments`; empty for mutation payloads (which don't request it).
     #[serde(default, skip_serializing_if = "CommentChildren::is_empty")]
     pub children: CommentChildren,
+}
+
+/// One person's emoji reaction to a comment.
+#[derive(Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub id: String,
+    /// Emoji name without colons, e.g. "+1".
+    pub emoji: String,
+    pub created_at: String,
+    pub user: Option<UserSlim>,
+    pub external_user: Option<ExternalUser>,
 }
 
 #[derive(Deserialize, Debug, Serialize, Default)]
@@ -86,20 +110,32 @@ pub struct DeletePayload {
 const COMMENT_FIELDS: &str = "
     id body createdAt updatedAt editedAt archivedAt resolvedAt url
     user { id name displayName email }
+    externalUser { id name displayName email }
+    reactions { id emoji createdAt user { id name displayName email } externalUser { id name displayName email } }
     issue { id identifier title }
     parent { id body }
 ";
 
-/// How many replies to pull inline per thread. Threads with more than this are
-/// flagged so the caller can page through the rest with `comments list --parent`.
-pub const INLINE_REPLY_LIMIT: u32 = 50;
+/// How many replies to pull inline per thread when listing. Threads with more
+/// are flagged so the caller can page through the rest with `comments list --parent`.
+///
+/// Linear rejects queries above a complexity limit, and the cost of a list is
+/// roughly threads x replies: `MAX_PAGE_SIZE` threads with this many replies fit,
+/// with little room to raise either.
+pub const LIST_REPLY_LIMIT: u32 = 10;
+
+/// Most threads to request at once. See `LIST_REPLY_LIMIT`.
+pub const MAX_PAGE_SIZE: u32 = 50;
+
+/// How many replies to pull inline for a single comment.
+pub const SINGLE_REPLY_LIMIT: u32 = 50;
 
 /// Build a comment selection that also pulls in replies. Linear threads are one
 /// level deep, so children reuse `COMMENT_FIELDS` and do not recurse further. The
 /// child `pageInfo` lets us flag threads with more replies than we fetched inline.
-fn comment_thread_fields() -> String {
+fn comment_thread_fields(reply_limit: u32) -> String {
     format!(
-        "{COMMENT_FIELDS} children(first: {INLINE_REPLY_LIMIT}) {{ nodes {{ {COMMENT_FIELDS} }} pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }} }}"
+        "{COMMENT_FIELDS} {BOT_ACTOR_FIELDS} children(first: {reply_limit}) {{ nodes {{ {COMMENT_FIELDS} {BOT_ACTOR_FIELDS} }} pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }} }}"
     )
 }
 
@@ -129,7 +165,7 @@ pub struct CommentDeleteResponse {
 
 impl LinearClient {
     pub async fn get_comment(&self, id: &str) -> Result<Comment, CliError> {
-        let fields = comment_thread_fields();
+        let fields = comment_thread_fields(SINGLE_REPLY_LIMIT);
         let query = format!("query($id: String!) {{ comment(id: $id) {{ {fields} }} }}");
         let vars = serde_json::json!({ "id": id });
         let resp: CommentQuery = self.query(&query, Some(vars)).await?;
@@ -144,7 +180,7 @@ impl LinearClient {
         order_by: &str,
         filter: Option<serde_json::Value>,
     ) -> Result<Connection<Comment>, CliError> {
-        let fields = comment_thread_fields();
+        let fields = comment_thread_fields(LIST_REPLY_LIMIT);
         let query = format!(
             "query($first: Int, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy, $filter: CommentFilter) {{
                 comments(first: $first, after: $after, includeArchived: $includeArchived, orderBy: $orderBy, filter: $filter) {{
@@ -163,7 +199,7 @@ impl LinearClient {
         input: serde_json::Value,
     ) -> Result<CommentPayload, CliError> {
         let query = format!(
-            "mutation($input: CommentCreateInput!) {{ commentCreate(input: $input) {{ success comment {{ {COMMENT_FIELDS} }} }} }}"
+            "mutation($input: CommentCreateInput!) {{ commentCreate(input: $input) {{ success comment {{ {COMMENT_FIELDS} {BOT_ACTOR_FIELDS} }} }} }}"
         );
         let vars = serde_json::json!({ "input": input });
         let resp: CommentCreateResponse = self.query(&query, Some(vars)).await?;
@@ -176,7 +212,7 @@ impl LinearClient {
         input: serde_json::Value,
     ) -> Result<CommentPayload, CliError> {
         let query = format!(
-            "mutation($id: String!, $input: CommentUpdateInput!) {{ commentUpdate(id: $id, input: $input) {{ success comment {{ {COMMENT_FIELDS} }} }} }}"
+            "mutation($id: String!, $input: CommentUpdateInput!) {{ commentUpdate(id: $id, input: $input) {{ success comment {{ {COMMENT_FIELDS} {BOT_ACTOR_FIELDS} }} }} }}"
         );
         let vars = serde_json::json!({ "id": id, "input": input });
         let resp: CommentUpdateResponse = self.query(&query, Some(vars)).await?;

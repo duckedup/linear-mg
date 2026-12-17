@@ -385,18 +385,39 @@ impl PrettyPrint for User {
 // -- Comment --
 
 fn comment_author(c: &Comment) -> String {
-    c.user
-        .as_ref()
-        .map_or("unknown".into(), |u| u.display_name.clone())
+    actor_name(
+        c.user.as_ref(),
+        c.external_user.as_ref(),
+        c.bot_actor.as_ref(),
+    )
+    .unwrap_or_else(|| "unknown".into())
+}
+
+/// Reactions grouped by emoji in first-seen order, e.g. " [+1 x2, tada x1]".
+/// Empty when there are none.
+fn reactions_suffix(c: &Comment) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for r in &c.reactions {
+        match counts.iter_mut().find(|(emoji, _)| *emoji == r.emoji) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((&r.emoji, 1)),
+        }
+    }
+    if counts.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = counts.iter().map(|(e, n)| format!("{e} x{n}")).collect();
+    format!(" [{}]", parts.join(", "))
 }
 
 /// A single indented reply line: `↳ Bob (2024-06-01): Actually, one concern..`
 fn reply_line(c: &Comment) -> String {
     format!(
-        "    ↳ {} ({}): {}",
+        "    ↳ {} ({}): {}{}",
         comment_author(c),
         short_date(&c.created_at),
-        truncate(c.body.lines().next().unwrap_or("").trim(), 70)
+        truncate(c.body.lines().next().unwrap_or("").trim(), 70),
+        reactions_suffix(c)
     )
 }
 
@@ -442,6 +463,9 @@ impl PrettyPrint for Comment {
         }
         out.push_str(&format!("\n  URL:      {}", self.url));
         out.push_str(&format!("\n\n  {}", truncate(self.body.trim(), 500)));
+        if !self.reactions.is_empty() {
+            out.push_str(&format!("\n\n  Reactions:{}", reactions_suffix(self)));
+        }
         if !self.children.nodes.is_empty() {
             out.push('\n');
             out.push_str(&replies_section(self));
@@ -466,8 +490,9 @@ fn thread_block(c: &Comment) -> String {
         short_date(&c.created_at)
     );
     out.push_str(&format!(
-        "\n  {}",
-        truncate(c.body.lines().next().unwrap_or("").trim(), 100)
+        "\n  {}{}",
+        truncate(c.body.lines().next().unwrap_or("").trim(), 100),
+        reactions_suffix(c)
     ));
     out.push_str(&replies_section(c));
     out
