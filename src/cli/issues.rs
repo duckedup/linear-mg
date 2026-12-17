@@ -1,9 +1,10 @@
 use crate::cli::common::PaginationArgs;
 use crate::cli::resolve;
 use crate::client::LinearClient;
-use crate::client::paginator::paginate;
+use crate::client::paginator::{PaginationParams, paginate};
 use crate::error::CliError;
 use crate::graphql::common::{ListResponse, MutationResponse};
+use crate::graphql::history::{IssueHistoryEntry, IssueHistoryList};
 use crate::graphql::issues::Issue;
 use crate::graphql::relations::{IssueRelationList, IssueRelationView};
 use crate::output::{OutputFormat, print_output};
@@ -45,6 +46,11 @@ pub enum IssuesAction {
         /// Filter by priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)
         #[arg(long)]
         priority: Option<f64>,
+        /// Only issues updated at or after this time: a date (2024-06-01), a
+        /// timestamp (2024-06-01T12:00:00Z), or a duration relative to now
+        /// (--updated-since=-P7D)
+        #[arg(long)]
+        updated_since: Option<String>,
     },
     /// Get a single issue by ID or identifier (e.g., "ENG-123")
     Get { id: String },
@@ -155,6 +161,11 @@ pub enum IssuesAction {
         /// The issue to list relations for (ID or identifier)
         issue: String,
     },
+    /// List an issue's status and assignee changes, newest first
+    History {
+        /// The issue to list changes for (ID or identifier)
+        issue: String,
+    },
     /// Delete an issue relation by its relation ID
     Unrelate {
         /// The relation ID (from `issues relations`)
@@ -175,6 +186,7 @@ impl IssuesCommand {
                 milestone,
                 cycle,
                 priority,
+                updated_since,
             } => {
                 // Resolve human-friendly values (assignee: "me"/name/email;
                 // project: name/slug; milestone: name) to IDs for the filter.
@@ -195,7 +207,15 @@ impl IssuesCommand {
                     None => None,
                 };
                 let filter = build_filter(
-                    team, assignee, state, label, project, milestone, cycle, priority,
+                    team,
+                    assignee,
+                    state,
+                    label,
+                    project,
+                    milestone,
+                    cycle,
+                    priority,
+                    updated_since,
                 );
                 let params = pagination.to_paginator_params();
                 let include_archived = pagination.include_archived;
@@ -485,6 +505,30 @@ impl IssuesCommand {
                     .collect();
                 print_output(&IssueRelationList { nodes }, format)
             }
+            IssuesAction::History { issue } => {
+                // Other kinds of change can only be dropped client-side, so read
+                // the whole history rather than return unpredictably short pages.
+                let params = PaginationParams {
+                    limit: None,
+                    after: None,
+                    all: true,
+                    page_size: 250,
+                };
+                let history: ListResponse<IssueHistoryEntry> =
+                    paginate(client, &params, |c, page_size, cursor| {
+                        let issue = issue.clone();
+                        Box::pin(
+                            async move { c.list_issue_history(&issue, page_size, cursor).await },
+                        )
+                    })
+                    .await?;
+                let nodes = history
+                    .nodes
+                    .into_iter()
+                    .filter(|e| e.changes_state() || e.changes_assignee())
+                    .collect();
+                print_output(&IssueHistoryList { nodes }, format)
+            }
             IssuesAction::Unrelate { id } => {
                 let payload = client.delete_issue_relation(&id).await?;
                 let resp = MutationResponse::<()> {
@@ -509,6 +553,7 @@ fn build_filter(
     milestone: Option<String>,
     cycle: Option<String>,
     priority: Option<f64>,
+    updated_since: Option<String>,
 ) -> Option<serde_json::Value> {
     let mut filter = serde_json::Map::new();
     if let Some(t) = team {
@@ -546,6 +591,9 @@ fn build_filter(
     }
     if let Some(p) = priority {
         filter.insert("priority".into(), serde_json::json!({ "eq": p }));
+    }
+    if let Some(u) = updated_since {
+        filter.insert("updatedAt".into(), serde_json::json!({ "gte": u }));
     }
 
     if filter.is_empty() {

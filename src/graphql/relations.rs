@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::LinearClient;
 use crate::error::CliError;
+use crate::graphql::common::PageInfo;
 use crate::graphql::issues::IssueSlim;
 
 // -- Response types --
@@ -20,13 +21,15 @@ pub struct IssueRelation {
     pub related_issue: IssueSlim,
 }
 
-/// A connection of relations embedded on an issue. Defaults to empty so that
-/// queries which don't request relations (list/search/create) still deserialize.
+/// A connection of relations embedded on an issue.
 #[derive(Deserialize, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RelationConnection {
     #[serde(default)]
     pub nodes: Vec<IssueRelation>,
+    /// `has_next_page` signals that the issue has more relations than were fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_info: Option<PageInfo>,
 }
 
 /// A relation rendered from the perspective of a specific issue, so the

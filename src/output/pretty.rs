@@ -1,11 +1,12 @@
 use super::PrettyPrint;
 use crate::graphql::attachments::Attachment;
 use crate::graphql::comments::{Comment, CommentThreads};
-use crate::graphql::common::{ListResponse, MutationResponse};
+use crate::graphql::common::{BotActor, ExternalUser, ListResponse, MutationResponse};
 use crate::graphql::cycles::Cycle;
 use crate::graphql::documents::Document;
+use crate::graphql::history::{IssueHistoryEntry, IssueHistoryList};
 use crate::graphql::initiatives::Initiative;
-use crate::graphql::issues::Issue;
+use crate::graphql::issues::{Issue, UserSlim, WorkflowStateSlim};
 use crate::graphql::labels::IssueLabel;
 use crate::graphql::milestones::ProjectMilestone;
 use crate::graphql::projects::Project;
@@ -28,6 +29,18 @@ fn truncate(s: &str, max: usize) -> String {
 
 fn short_date(s: &str) -> &str {
     if s.len() >= 10 { &s[..10] } else { s }
+}
+
+/// Display name of whoever is behind something: a workspace user, else an
+/// outside user, else a bot.
+fn actor_name(
+    user: Option<&UserSlim>,
+    external: Option<&ExternalUser>,
+    bot: Option<&BotActor>,
+) -> Option<String> {
+    user.map(|u| u.display_name.clone())
+        .or_else(|| external.map(|e| format!("{} (external)", e.display_name)))
+        .or_else(|| bot.map(BotActor::label))
 }
 
 fn align_columns(rows: &[Vec<String>]) -> String {
@@ -143,6 +156,13 @@ impl PrettyPrint for Issue {
         ));
         if let Some(ref a) = self.assignee {
             out.push_str(&format!("\n  Assignee:  {}", a.display_name));
+        }
+        if let Some(name) = actor_name(
+            self.creator.as_ref(),
+            self.external_user_creator.as_ref(),
+            self.bot_actor.as_ref(),
+        ) {
+            out.push_str(&format!("\n  Creator:   {name}"));
         }
         if let Some(ref p) = self.project {
             out.push_str(&format!("\n  Project:   {}", p.name));
@@ -798,6 +818,62 @@ impl PrettyPrint for IssueRelationList {
         let mut out = align_columns(&rows);
         let n = self.nodes.len();
         write!(out, "\n{n} relations").unwrap();
+        out
+    }
+}
+
+// -- IssueHistoryList --
+
+impl PrettyPrint for IssueHistoryEntry {
+    fn pretty(&self) -> String {
+        self.pretty_row().join("  ")
+    }
+
+    fn pretty_row(&self) -> Vec<String> {
+        let mut changes = Vec::new();
+        if self.changes_state() {
+            let name = |s: &Option<WorkflowStateSlim>| {
+                s.as_ref().map_or("-".to_string(), |s| s.name.clone())
+            };
+            changes.push(format!(
+                "State: {} → {}",
+                name(&self.from_state),
+                name(&self.to_state)
+            ));
+        }
+        if self.changes_assignee() {
+            let name = |u: &Option<UserSlim>| {
+                u.as_ref()
+                    .map_or("unassigned".to_string(), |u| u.display_name.clone())
+            };
+            changes.push(format!(
+                "Assignee: {} → {}",
+                name(&self.from_assignee),
+                name(&self.to_assignee)
+            ));
+        }
+        vec![
+            // "2024-06-01T12:30:00.000Z" -> "2024-06-01 12:30"
+            self.created_at
+                .chars()
+                .take(16)
+                .collect::<String>()
+                .replace('T', " "),
+            actor_name(self.actor.as_ref(), None, self.bot_actor.as_ref())
+                .unwrap_or_else(|| "unknown".into()),
+            changes.join("; "),
+        ]
+    }
+}
+
+impl PrettyPrint for IssueHistoryList {
+    fn pretty(&self) -> String {
+        if self.nodes.is_empty() {
+            return "No status or assignee changes.".into();
+        }
+        let rows: Vec<Vec<String>> = self.nodes.iter().map(|e| e.pretty_row()).collect();
+        let mut out = align_columns(&rows);
+        write!(out, "\n{} changes", self.nodes.len()).unwrap();
         out
     }
 }
