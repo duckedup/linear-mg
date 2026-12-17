@@ -36,3 +36,14 @@ fn test_no_key_returns_error() {
     let result = resolve_api_key(None, None);
     assert!(result.is_err());
 }
+
+#[test]
+fn test_debug_redacts_api_key() {
+    let config = linear_mg::config::Config {
+        auth: Some(linear_mg::config::AuthConfig {
+            api_key: Some("secret-canary".into()),
+        }),
+        defaults: None,
+    };
+    assert!(!format!("{config:?}").contains("secret-canary"));
+}

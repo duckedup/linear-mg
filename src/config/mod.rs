@@ -2,7 +2,8 @@ pub mod auth;
 
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize, Default, Debug)]
 pub struct Config {
@@ -10,9 +11,17 @@ pub struct Config {
     pub defaults: Option<DefaultsConfig>,
 }
 
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Deserialize, Serialize)]
 pub struct AuthConfig {
     pub api_key: Option<String>,
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -33,7 +42,8 @@ impl Config {
         let path = Self::path();
         if path.exists() {
             let content = std::fs::read_to_string(&path)?;
-            Ok(toml::from_str(&content)?)
+            toml::from_str(&content)
+                .map_err(|e| CliError::TomlParse(parse_error_location(&path, &content, &e)))
         } else {
             Ok(Config::default())
         }
@@ -51,5 +61,17 @@ impl Config {
 
     pub fn api_key(&self) -> Option<&str> {
         self.auth.as_ref()?.api_key.as_deref()
+    }
+}
+
+/// toml's own error text quotes the offending line or value, which may be the API key.
+fn parse_error_location(path: &Path, contents: &str, err: &toml::de::Error) -> String {
+    match err.span().and_then(|span| contents.get(..span.start)) {
+        Some(before) => format!(
+            "invalid config at {} line {}",
+            path.display(),
+            before.matches('\n').count() + 1
+        ),
+        None => format!("invalid config at {}", path.display()),
     }
 }

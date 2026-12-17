@@ -1,7 +1,8 @@
 use crate::output::OutputFormat;
 use clap::Args;
 
-#[derive(Args, Debug)]
+// No `Debug`: it would print the API key.
+#[derive(Args)]
 pub struct GlobalArgs {
     /// Output as JSON
     #[arg(long, global = true)]
