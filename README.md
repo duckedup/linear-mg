@@ -258,7 +258,7 @@ linear-mg attachments delete ATTACHMENT_ID
 All list commands support pagination:
 
 ```sh
-# Limit results (default: 50, max: 250)
+# Limit results (default: 50; limits above 250 are fetched in several requests)
 linear-mg issues list --limit 10
 
 # Auto-paginate through all results

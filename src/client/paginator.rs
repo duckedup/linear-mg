@@ -40,16 +40,21 @@ where
     } else {
         params.limit.or(Some(50))
     };
-    let page_size = match max {
-        Some(m) if m < params.page_size => m,
-        _ => params.page_size,
-    };
 
-    let mut all_nodes = Vec::new();
+    let mut all_nodes: Vec<T> = Vec::new();
     let mut cursor = params.after.clone();
     let mut last_page_info;
 
     loop {
+        // Never request more than is still needed: the returned cursor marks the
+        // end of the last page, so dropping surplus nodes would make a caller
+        // resuming from it skip them.
+        let page_size = match max {
+            Some(m) => params
+                .page_size
+                .min(m.saturating_sub(all_nodes.len() as u32)),
+            None => params.page_size,
+        };
         let connection = fetch(client, page_size, cursor).await?;
         let has_next = connection.page_info.has_next_page;
         let end_cursor = connection.page_info.end_cursor.clone();
