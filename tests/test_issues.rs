@@ -1,7 +1,10 @@
 mod common;
 
+use clap::Parser;
 use common::{graphql_response, setup_mock_server};
-use wiremock::matchers::{method, path};
+use linear_mg::cli::{Cli, Commands};
+use linear_mg::output::{OutputFormat, PrettyPrint};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
@@ -155,6 +158,124 @@ fn relation_json(id: &str, ty: &str, source: &str, target: &str) -> serde_json::
         "issue": { "id": "u-source", "identifier": source, "title": "Source issue" },
         "relatedIssue": { "id": "u-target", "identifier": target, "title": "Target issue" }
     })
+}
+
+/// The issues_list.json fixture with `fields` set on its only issue.
+fn issues_list_with(fields: serde_json::Value) -> serde_json::Value {
+    let fixture = std::fs::read_to_string("tests/fixtures/issues_list.json").unwrap();
+    let mut response: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+    for (k, v) in fields.as_object().unwrap() {
+        response["data"]["issues"]["nodes"][0][k] = v.clone();
+    }
+    response
+}
+
+#[tokio::test]
+async fn test_list_issues_includes_relations() {
+    let (server, client) = setup_mock_server().await;
+    let page_info = |has_next: bool| {
+        serde_json::json!({
+            "hasNextPage": has_next, "hasPreviousPage": false, "endCursor": null, "startCursor": null
+        })
+    };
+    let response = issues_list_with(serde_json::json!({
+        "relations": {
+            "nodes": [relation_json("rel-1", "blocks", "ENG-1", "ENG-2")],
+            "pageInfo": page_info(true)
+        },
+        "inverseRelations": {
+            "nodes": [relation_json("rel-2", "blocks", "ENG-3", "ENG-1")],
+            "pageInfo": page_info(false)
+        }
+    }));
+
+    // Only matches when the list query actually selects both directions.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains(" relations(first: 50)"))
+        .and(body_string_contains("inverseRelations(first: 50)"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&response))
+        .mount(&server)
+        .await;
+
+    let result = client
+        .list_issues(50, None, None, false, "createdAt")
+        .await
+        .unwrap();
+    let issue = &result.nodes[0];
+    assert_eq!(issue.relations.nodes[0].related_issue.identifier, "ENG-2");
+    assert_eq!(issue.inverse_relations.nodes[0].issue.identifier, "ENG-3");
+
+    // Truncated relations are flagged in the JSON output.
+    let json = serde_json::to_value(issue).unwrap();
+    assert_eq!(json["relations"]["pageInfo"]["hasNextPage"], true);
+    assert_eq!(json["inverseRelations"]["pageInfo"]["hasNextPage"], false);
+}
+
+#[tokio::test]
+async fn test_issue_created_by_bot_or_external_user() {
+    let bot = serde_json::json!({
+        "id": null, "name": "Jira", "type": "import", "subType": null, "userDisplayName": null
+    });
+    let external = serde_json::json!({
+        "id": "ext-1", "name": "Pat Lee", "displayName": "pat", "email": null
+    });
+    let cases = [
+        (
+            serde_json::json!({ "creator": null, "botActor": bot }),
+            "Creator:   Jira (bot)",
+        ),
+        // The person is more useful than the integration that relayed them.
+        (
+            serde_json::json!({ "creator": null, "botActor": bot, "externalUserCreator": external }),
+            "Creator:   pat (external)",
+        ),
+        (serde_json::json!({}), "Creator:   Other User"),
+    ];
+    for (fields, expected) in cases {
+        let (server, client) = setup_mock_server().await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("botActor"))
+            .and(body_string_contains("externalUserCreator"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(issues_list_with(fields)))
+            .mount(&server)
+            .await;
+
+        let result = client
+            .list_issues(50, None, None, false, "createdAt")
+            .await
+            .unwrap();
+        let rendered = result.nodes[0].pretty();
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+}
+
+#[tokio::test]
+async fn test_list_issues_updated_since_filter() {
+    for (args, value) in [
+        (vec!["--updated-since", "2024-06-01"], "2024-06-01"),
+        (vec!["--updated-since=-P7D"], "-P7D"),
+    ] {
+        let (server, client) = setup_mock_server().await;
+        let filter = format!(r#""filter":{{"updatedAt":{{"gte":"{value}"}}}}"#);
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains(filter))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(issues_list_with(serde_json::json!({}))),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let cli = Cli::parse_from(["linear-mg", "issues", "list"].into_iter().chain(args));
+        let Commands::Issues(cmd) = cli.command else {
+            panic!("expected issues command");
+        };
+        cmd.run(&client, &OutputFormat::Json).await.unwrap();
+        server.verify().await;
+    }
 }
 
 #[tokio::test]

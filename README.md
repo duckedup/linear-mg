@@ -114,8 +114,15 @@ linear-mg issues list --team ENG --state "In Progress" --assignee me
 # (--project accepts a project name or slug, not just an ID)
 linear-mg issues list --project "Mobile App" --assignee me --state "In Progress"
 
+# Only issues changed since a date, timestamp, or relative duration (here, 7 days)
+linear-mg issues list --updated-since 2024-06-01
+linear-mg issues list --updated-since=-P7D --include-archived
+
 # Get a single issue by identifier
 linear-mg issues get ENG-123
+
+# Who changed the status or assignee, from what, to what, and when
+linear-mg issues history ENG-123
 
 # Create an issue (accepts names, emails, "me" — IDs resolved automatically)
 linear-mg issues create --team ENG --title "Fix login bug" --priority 1 --assignee me --state "In Progress"
@@ -142,11 +149,16 @@ linear-mg issues delete ISSUE_ID
 linear-mg issues search "login bug"
 ```
 
+An issue without a `creator` was created by an integration or import
+(`botActor`) or by someone outside the workspace (`externalUserCreator`).
+
 ### Issue relations
 
 Link issues together as blocking, blocked-by, related, duplicate, or similar.
 `issues get` shows an issue's relations; `issues relations` lists them with the
-relation ID needed to remove one. IDs may be UUIDs or identifiers (e.g. `ENG-1`).
+relation ID needed to remove one. In JSON output, `issues list`
+returns up to 50 `relations` and 50 `inverseRelations` per issue, with
+`pageInfo.hasNextPage` set when an issue has more. IDs may be UUIDs or identifiers (e.g. `ENG-1`).
 
 ```sh
 # Create a relation (exactly one direction flag is required)

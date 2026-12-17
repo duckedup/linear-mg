@@ -3,6 +3,7 @@ pub mod comments;
 pub mod common;
 pub mod cycles;
 pub mod documents;
+pub mod history;
 pub mod initiatives;
 pub mod issues;
 pub mod labels;

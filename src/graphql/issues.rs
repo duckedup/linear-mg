@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::LinearClient;
 use crate::error::CliError;
-use crate::graphql::common::Connection;
-use crate::graphql::relations::RelationConnection;
+use crate::graphql::common::{BOT_ACTOR_FIELDS, BotActor, Connection, ExternalUser};
+use crate::graphql::relations::{RELATION_FIELDS, RelationConnection};
 
 // -- Response types --
 
@@ -30,7 +30,15 @@ pub struct Issue {
     pub trashed: Option<bool>,
     pub state: WorkflowStateSlim,
     pub assignee: Option<UserSlim>,
+    /// Null when the issue wasn't created by a workspace user; see `bot_actor`
+    /// and `external_user_creator`.
     pub creator: Option<UserSlim>,
+    /// The integration, import or automation that created the issue, if any.
+    #[serde(default)]
+    pub bot_actor: Option<BotActor>,
+    /// The person outside the workspace who created the issue, if any.
+    #[serde(default)]
+    pub external_user_creator: Option<ExternalUser>,
     pub team: TeamSlim,
     pub project: Option<ProjectSlim>,
     /// Milestone this issue is linked to (always within `project`).
@@ -39,8 +47,8 @@ pub struct Issue {
     pub cycle: Option<CycleSlim>,
     pub parent: Option<IssueSlim>,
     pub labels: LabelConnection,
-    /// Relations where this issue is the source. Populated by `get_issue`; empty
-    /// for list/search results (which don't request relations).
+    /// Relations where this issue is the source. `page_info` flags an issue with
+    /// more relations than were fetched.
     #[serde(default)]
     pub relations: RelationConnection,
     /// Relations where this issue is the target. See `relations`.
@@ -143,6 +151,7 @@ const ISSUE_FIELDS: &str = "
     state { id name type color }
     assignee { id name displayName email }
     creator { id name displayName email }
+    externalUserCreator { id name displayName email }
     team { id name key }
     project { id name slugId }
     projectMilestone { id name targetDate }
@@ -150,6 +159,20 @@ const ISSUE_FIELDS: &str = "
     parent { id identifier title }
     labels { nodes { id name color } }
 ";
+
+/// Relations fetched per direction for each issue in a list. Keeps a full page
+/// of 250 issues within Linear's query complexity limit.
+const LIST_RELATION_LIMIT: u32 = 50;
+
+/// Relations fetched per direction for a single issue (the API maximum).
+const SINGLE_RELATION_LIMIT: u32 = 250;
+
+fn issue_fields(relation_limit: u32) -> String {
+    let relations = format!(
+        "(first: {relation_limit}) {{ nodes {{ {RELATION_FIELDS} }} pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }} }}"
+    );
+    format!("{ISSUE_FIELDS} {BOT_ACTOR_FIELDS} relations{relations} inverseRelations{relations}")
+}
 
 // -- Queries --
 
@@ -195,13 +218,8 @@ pub struct IssueDeleteResponse {
 
 impl LinearClient {
     pub async fn get_issue(&self, id: &str) -> Result<Issue, CliError> {
-        let rel = crate::graphql::relations::RELATION_FIELDS;
-        let query = format!(
-            "query($id: String!) {{ issue(id: $id) {{ {ISSUE_FIELDS}
-                relations(first: 250) {{ nodes {{ {rel} }} }}
-                inverseRelations(first: 250) {{ nodes {{ {rel} }} }}
-            }} }}"
-        );
+        let fields = issue_fields(SINGLE_RELATION_LIMIT);
+        let query = format!("query($id: String!) {{ issue(id: $id) {{ {fields} }} }}");
         let vars = serde_json::json!({ "id": id });
         let resp: IssueQuery = self.query(&query, Some(vars)).await?;
         Ok(resp.issue)
@@ -215,10 +233,11 @@ impl LinearClient {
         include_archived: bool,
         order_by: &str,
     ) -> Result<Connection<Issue>, CliError> {
+        let fields = issue_fields(LIST_RELATION_LIMIT);
         let query = format!(
             "query($first: Int, $after: String, $filter: IssueFilter, $includeArchived: Boolean, $orderBy: PaginationOrderBy) {{
                 issues(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived, orderBy: $orderBy) {{
-                    nodes {{ {ISSUE_FIELDS} }}
+                    nodes {{ {fields} }}
                     pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }}
                 }}
             }}"
@@ -242,10 +261,11 @@ impl LinearClient {
         include_archived: bool,
         order_by: &str,
     ) -> Result<Connection<Issue>, CliError> {
+        let fields = issue_fields(LIST_RELATION_LIMIT);
         let query = format!(
             "query($query: String, $first: Int, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy) {{
                 issueSearch(query: $query, first: $first, after: $after, includeArchived: $includeArchived, orderBy: $orderBy) {{
-                    nodes {{ {ISSUE_FIELDS} }}
+                    nodes {{ {fields} }}
                     pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }}
                 }}
             }}"
@@ -262,8 +282,9 @@ impl LinearClient {
     }
 
     pub async fn create_issue(&self, input: serde_json::Value) -> Result<IssuePayload, CliError> {
+        let fields = issue_fields(SINGLE_RELATION_LIMIT);
         let query = format!(
-            "mutation($input: IssueCreateInput!) {{ issueCreate(input: $input) {{ success issue {{ {ISSUE_FIELDS} }} }} }}"
+            "mutation($input: IssueCreateInput!) {{ issueCreate(input: $input) {{ success issue {{ {fields} }} }} }}"
         );
         let vars = serde_json::json!({ "input": input });
         let resp: IssueCreateResponse = self.query(&query, Some(vars)).await?;
@@ -275,8 +296,9 @@ impl LinearClient {
         id: &str,
         input: serde_json::Value,
     ) -> Result<IssuePayload, CliError> {
+        let fields = issue_fields(SINGLE_RELATION_LIMIT);
         let query = format!(
-            "mutation($id: String!, $input: IssueUpdateInput!) {{ issueUpdate(id: $id, input: $input) {{ success issue {{ {ISSUE_FIELDS} }} }} }}"
+            "mutation($id: String!, $input: IssueUpdateInput!) {{ issueUpdate(id: $id, input: $input) {{ success issue {{ {fields} }} }} }}"
         );
         let vars = serde_json::json!({ "id": id, "input": input });
         let resp: IssueUpdateResponse = self.query(&query, Some(vars)).await?;
