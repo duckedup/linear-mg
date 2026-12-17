@@ -3,7 +3,7 @@ use crate::cli::resolve;
 use crate::client::LinearClient;
 use crate::client::paginator::paginate;
 use crate::error::CliError;
-use crate::graphql::comments::{Comment, CommentThreads};
+use crate::graphql::comments::{Comment, CommentThreads, MAX_PAGE_SIZE};
 use crate::graphql::common::{ListResponse, MutationResponse};
 use crate::output::{OutputFormat, print_output};
 use clap::Subcommand;
@@ -74,7 +74,8 @@ impl CommentsCommand {
                     filter["issue"] = serde_json::json!({ "id": { "eq": issue_id } });
                 }
                 let filter = Some(filter);
-                let params = pagination.to_paginator_params();
+                let mut params = pagination.to_paginator_params();
+                params.page_size = params.page_size.min(MAX_PAGE_SIZE);
                 let ia = pagination.include_archived;
                 let ob = pagination.order_by.as_str().to_string();
                 let result: ListResponse<Comment> = paginate(client, &params, |c, ps, cur| {

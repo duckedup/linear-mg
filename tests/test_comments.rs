@@ -1,10 +1,12 @@
 mod common;
 
+use clap::Parser;
 use common::{graphql_response, setup_mock_server};
+use linear_mg::cli::{Cli, Commands};
 use linear_mg::graphql::comments::CommentThreads;
 use linear_mg::graphql::common::{ListResponse, PageInfoResponse};
-use linear_mg::output::PrettyPrint;
-use wiremock::matchers::{method, path};
+use linear_mg::output::{OutputFormat, PrettyPrint};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
@@ -289,4 +291,150 @@ async fn test_delete_comment() {
     let payload = client.delete_comment("comment-1").await.unwrap();
 
     assert!(payload.success);
+}
+
+/// The comments_list.json fixture with `fields` set on its only root comment.
+fn comments_list_with(fields: serde_json::Value) -> serde_json::Value {
+    let fixture = std::fs::read_to_string("tests/fixtures/comments_list.json").unwrap();
+    let mut response: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+    for (k, v) in fields.as_object().unwrap() {
+        response["data"]["comments"]["nodes"][0][k] = v.clone();
+    }
+    response
+}
+
+#[tokio::test]
+async fn test_list_comments_includes_reactions() {
+    let (server, client) = setup_mock_server().await;
+    let bob = serde_json::json!({
+        "id": "u2", "name": "Bob", "displayName": "bob", "email": "bob@example.com"
+    });
+    let pat = serde_json::json!({
+        "id": "ext-1", "name": "Pat Lee", "displayName": "pat", "email": null
+    });
+    let reaction = |id: &str, emoji: &str, user: &serde_json::Value, ext: &serde_json::Value| {
+        serde_json::json!({
+            "id": id, "emoji": emoji, "createdAt": "2024-06-02T00:00:00.000Z",
+            "user": user, "externalUser": ext
+        })
+    };
+    let null = serde_json::Value::Null;
+    let response = comments_list_with(serde_json::json!({
+        "reactions": [
+            reaction("re-1", "+1", &bob, &null),
+            reaction("re-2", "tada", &bob, &null),
+            reaction("re-3", "+1", &null, &pat),
+        ]
+    }));
+
+    // Only matches when the query actually selects reactions.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("reactions { id emoji createdAt"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(response))
+        .mount(&server)
+        .await;
+
+    let conn = client
+        .list_comments(50, None, false, "createdAt", None)
+        .await
+        .unwrap();
+    let comment = &conn.nodes[0];
+    assert_eq!(comment.reactions.len(), 3);
+    assert_eq!(comment.reactions[0].emoji, "+1");
+    assert_eq!(
+        comment.reactions[0].user.as_ref().unwrap().display_name,
+        "bob"
+    );
+    assert_eq!(
+        comment.reactions[2]
+            .external_user
+            .as_ref()
+            .unwrap()
+            .display_name,
+        "pat"
+    );
+    // Reactions reach the JSON output, and replies without any are unaffected.
+    let json = serde_json::to_value(comment).unwrap();
+    assert_eq!(json["reactions"][1]["emoji"], "tada");
+    assert_eq!(
+        json["children"]["nodes"][0]["reactions"],
+        serde_json::json!([])
+    );
+
+    assert!(comment.pretty().contains("Reactions: [+1 x2, tada x1]"));
+}
+
+#[tokio::test]
+async fn test_comment_by_bot_or_external_user() {
+    let bot = serde_json::json!({
+        "id": null, "name": "Slack", "type": "slack", "subType": null, "userDisplayName": null
+    });
+    let external = serde_json::json!({
+        "id": "ext-1", "name": "Pat Lee", "displayName": "pat", "email": null
+    });
+    for (fields, expected) in [
+        (
+            serde_json::json!({ "user": null, "botActor": bot }),
+            "Author:   Slack (bot)",
+        ),
+        (
+            serde_json::json!({ "user": null, "botActor": bot, "externalUser": external }),
+            "Author:   pat (external)",
+        ),
+        (serde_json::json!({ "user": null }), "Author:   unknown"),
+    ] {
+        let (server, client) = setup_mock_server().await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("botActor"))
+            .and(body_string_contains("externalUser"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(comments_list_with(fields)))
+            .mount(&server)
+            .await;
+
+        let conn = client
+            .list_comments(50, None, false, "createdAt", None)
+            .await
+            .unwrap();
+        let rendered = conn.nodes[0].pretty();
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+}
+
+#[tokio::test]
+async fn test_comments_list_stays_within_complexity_limit() {
+    // Linear rejects more threads or inline replies per request than this, so a
+    // larger --limit has to be split into pages.
+    for (limit, pages) in [("50", 1), ("120", 3), ("250", 5)] {
+        let (server, client) = setup_mock_server().await;
+        let full_page = |request: &wiremock::Request| {
+            let body: serde_json::Value = request.body_json().unwrap();
+            let first = body["variables"]["first"].as_u64().unwrap();
+            assert!(first <= 50, "requested {first} threads at once");
+            assert!(
+                body["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("children(first: 10)")
+            );
+            let mut response = comments_list_with(serde_json::json!({}));
+            let node = response["data"]["comments"]["nodes"][0].clone();
+            response["data"]["comments"]["nodes"] = vec![node; first as usize].into();
+            response["data"]["comments"]["pageInfo"]["hasNextPage"] = true.into();
+            ResponseTemplate::new(200).set_body_json(response)
+        };
+        Mock::given(method("POST"))
+            .respond_with(full_page)
+            .expect(pages)
+            .mount(&server)
+            .await;
+
+        let cli = Cli::parse_from(["linear-mg", "comments", "list", "--limit", limit]);
+        let Commands::Comments(cmd) = cli.command else {
+            panic!("expected comments command");
+        };
+        cmd.run(&client, &OutputFormat::Json).await.unwrap();
+        server.verify().await;
+    }
 }

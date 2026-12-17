@@ -225,10 +225,14 @@ Nested replies are surfaced under their parent: pretty output renders each threa
 as a block with replies indented (`↳`), and JSON output nests replies in a
 `children` array on each root comment (each reply also carries its `parent`).
 
-Each thread previews up to 50 replies inline. When a thread has more, the output
-flags it (`… more replies — comments list --parent <id>`); `comments list
+`comments list` previews up to 10 replies per thread inline, and `comments get` up
+to 50. When a thread has more, the output flags it (`… more replies — comments list --parent <id>`); `comments list
 --parent <id>` lists that comment's replies with the usual `--first` / `--after`
 pagination.
+
+JSON output includes each comment's `reactions` (emoji, who and when). A comment
+without a `user` was written by an integration (`botActor`) or by someone outside
+the workspace (`externalUser`).
 
 ### Workflow States, Labels, Cycles
 
