@@ -46,7 +46,24 @@ pub enum CliError {
     TomlSerialize(#[from] toml::ser::Error),
 }
 
+/// Prefix Linear puts on the error for an ID that doesn't exist (or was
+/// permanently deleted), e.g. "Entity not found: Issue".
+const ENTITY_NOT_FOUND: &str = "Entity not found: ";
+
 impl CliError {
+    /// Classify the error messages of a failed GraphQL request, so a missing
+    /// entity is reported as `NotFound` rather than a generic API error.
+    pub fn from_graphql_messages(messages: Vec<String>) -> Self {
+        let missing: Option<Vec<&str>> = messages
+            .iter()
+            .map(|m| m.strip_prefix(ENTITY_NOT_FOUND))
+            .collect();
+        match missing {
+            Some(entities) if !entities.is_empty() => Self::NotFound(entities.join(", ")),
+            _ => Self::GraphQlErrors(messages),
+        }
+    }
+
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "error": {

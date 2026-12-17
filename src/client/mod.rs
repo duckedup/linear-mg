@@ -85,7 +85,7 @@ impl LinearClient {
             && !errors.is_empty()
         {
             if gql.data.is_none() {
-                return Err(CliError::GraphQlErrors(
+                return Err(CliError::from_graphql_messages(
                     errors.iter().map(|e| e.message.clone()).collect(),
                 ));
             }
