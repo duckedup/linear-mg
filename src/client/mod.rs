@@ -1,6 +1,7 @@
 pub mod paginator;
 
 use crate::error::CliError;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::Serialize;
 
 pub const DEFAULT_ENDPOINT: &str = "https://api.linear.app/graphql";
@@ -52,11 +53,14 @@ impl LinearClient {
         variables: Option<serde_json::Value>,
     ) -> Result<T, CliError> {
         let body = GraphqlRequest { query, variables };
+        let mut auth = HeaderValue::from_str(&self.api_key)
+            .map_err(|_| CliError::AuthError("API key contains invalid characters".into()))?;
+        auth.set_sensitive(true);
 
         let response = self
             .http
             .post(&self.endpoint)
-            .header("Authorization", &self.api_key)
+            .header(AUTHORIZATION, auth)
             .json(&body)
             .send()
             .await?;

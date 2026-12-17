@@ -17,7 +17,7 @@ pub mod workflow_states;
 use clap::{Parser, Subcommand};
 use common::GlobalArgs;
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(name = "linear-mg", version, about = "CLI for the Linear API")]
 pub struct Cli {
     #[command(subcommand)]
@@ -27,7 +27,7 @@ pub struct Cli {
     pub global: GlobalArgs,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand)]
 pub enum Commands {
     /// Manage authentication
     Auth(auth::AuthCommand),

@@ -185,3 +185,55 @@ fn test_milestones_list_has_project_filter() {
         .success()
         .stdout(predicate::str::contains("--project"));
 }
+
+const CANARY: &str = "secret-canary";
+
+#[test]
+fn test_help_does_not_print_api_key() {
+    for args in [
+        vec!["-h"],
+        vec!["--help"],
+        vec!["users", "--help"],
+        vec!["auth", "init", "--help"],
+    ] {
+        Command::cargo_bin("linear-mg")
+            .unwrap()
+            .env("LINEAR_API_KEY", CANARY)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("LINEAR_API_KEY"))
+            .stdout(predicate::str::contains(CANARY).not());
+    }
+}
+
+#[test]
+fn test_config_parse_error_does_not_print_api_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = if cfg!(target_os = "macos") {
+        tmp.path().join("Library/Application Support/linear-mg")
+    } else {
+        tmp.path().join(".config/linear-mg")
+    };
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join("config.toml");
+
+    for contents in [
+        format!("[auth]\napi_key = \"{CANARY}\n"),
+        format!("auth = \"{CANARY}\"\n"),
+    ] {
+        std::fs::write(&path, contents).unwrap();
+        for flag in ["--json", "--verbose"] {
+            Command::cargo_bin("linear-mg")
+                .unwrap()
+                .env_remove("LINEAR_API_KEY")
+                .env("HOME", tmp.path())
+                .env("XDG_CONFIG_HOME", tmp.path().join(".config"))
+                .args(["users", "me", flag])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("config.toml line "))
+                .stderr(predicate::str::contains(CANARY).not());
+        }
+    }
+}

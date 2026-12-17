@@ -40,7 +40,7 @@ pub enum CliError {
     SerdeJson(#[from] serde_json::Error),
 
     #[error("TOML parse error: {0}")]
-    TomlParse(#[from] toml::de::Error),
+    TomlParse(String),
 
     #[error("TOML serialize error: {0}")]
     TomlSerialize(#[from] toml::ser::Error),

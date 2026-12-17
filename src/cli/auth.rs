@@ -5,13 +5,14 @@ use crate::output::{OutputFormat, print_output};
 use clap::Subcommand;
 use std::io::{BufRead, Write};
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args)]
 pub struct AuthCommand {
     #[command(subcommand)]
     pub action: AuthAction,
 }
 
-#[derive(Subcommand, Debug)]
+// No `Debug`: it would print the API key.
+#[derive(Subcommand)]
 pub enum AuthAction {
     /// Set up authentication with a Linear API key
     Init {
