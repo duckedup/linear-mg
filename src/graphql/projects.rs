@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::LinearClient;
 use crate::error::CliError;
-use crate::graphql::common::Connection;
-use crate::graphql::issues::UserSlim;
+use crate::graphql::common::{Connection, PageInfo};
+use crate::graphql::issues::{TeamSlim, UserSlim};
 
 #[derive(Deserialize, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +31,16 @@ pub struct Project {
     pub lead: Option<UserSlim>,
     pub creator: Option<UserSlim>,
     pub status: ProjectStatusSlim,
+    /// Teams the project belongs to.
+    pub teams: ProjectTeams,
+}
+
+#[derive(Deserialize, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTeams {
+    pub nodes: Vec<TeamSlim>,
+    /// `has_next_page` signals that the project has more teams than were fetched.
+    pub page_info: PageInfo,
 }
 
 #[derive(Deserialize, Debug, Serialize)]
@@ -54,12 +64,15 @@ pub struct ProjectArchivePayload {
     pub success: bool,
 }
 
+// `teams(first: 10)` is close to the most a 250-project page can carry within
+// Linear's query complexity limit (12 is already rejected).
 const PROJECT_FIELDS: &str = "
     id name slugId description icon color priority priorityLabel progress
     startDate targetDate startedAt completedAt canceledAt createdAt updatedAt archivedAt trashed url content
     lead { id name displayName email }
     creator { id name displayName email }
     status { id name color }
+    teams(first: 10) { nodes { id name key } pageInfo { hasNextPage hasPreviousPage endCursor startCursor } }
 ";
 
 #[derive(Deserialize)]
