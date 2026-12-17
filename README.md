@@ -176,6 +176,9 @@ linear-mg users get USER_ID
 
 ### Projects
 
+Projects include the teams they belong to (up to 10 each; `teams.pageInfo` in
+JSON output flags a project with more).
+
 ```sh
 linear-mg projects list
 

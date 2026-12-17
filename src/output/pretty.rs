@@ -261,10 +261,23 @@ impl PrettyPrint for Team {
 
 // -- Project --
 
+fn team_keys(p: &Project) -> String {
+    let mut keys: Vec<&str> = p.teams.nodes.iter().map(|t| t.key.as_str()).collect();
+    if p.teams.page_info.has_next_page {
+        keys.push("…");
+    }
+    if keys.is_empty() {
+        "-".into()
+    } else {
+        keys.join(",")
+    }
+}
+
 impl PrettyPrint for Project {
     fn pretty(&self) -> String {
         let mut out = self.name.clone();
         out.push_str(&format!("\n\n  Status:    {}", self.status.name));
+        out.push_str(&format!("\n  Teams:     {}", team_keys(self)));
         out.push_str(&format!("\n  Priority:  {}", self.priority_label));
         out.push_str(&format!("\n  Progress:  {:.0}%", self.progress * 100.0));
         if let Some(ref l) = self.lead {
@@ -290,6 +303,7 @@ impl PrettyPrint for Project {
     fn pretty_row(&self) -> Vec<String> {
         vec![
             truncate(&self.name, 30),
+            team_keys(self),
             self.status.name.clone(),
             format!("{:.0}%", self.progress * 100.0),
             self.priority_label.clone(),
